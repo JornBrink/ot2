@@ -1,4 +1,4 @@
-
+*.csv
 *.xlsx
 MVPlate/.Rhistory
 MVPlate/CommandList_PMID-_EXPID--_..csv
@@ -15,3 +15,4 @@ home/.Rhistory
 Prototyping/Offline/PORTING_NOTES.md
 Execution code for OT2/Incubator/Universal Directscriptmaker/V2 (current)/CustomModules/__pycache__/Selector.cpython-312.pyc
 *.pyc
+/Archive
