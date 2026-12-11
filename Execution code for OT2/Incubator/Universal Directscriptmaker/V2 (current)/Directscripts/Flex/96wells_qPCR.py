@@ -104,6 +104,13 @@ def get_vol(amt_list, deck_name, slot_name):
             return float(item[2])
     return 0
 
+def mix_no_air(pipette, reps, volume, location):
+    # mix without push-out: Flex pushes extra air out after the last dispense of a mix
+    # (p50: 2 uL, p1000 with 1000 uL tip: 20 uL). Under the liquid that is a bubble.
+    for _ in range(reps):
+        pipette.aspirate(volume, location)
+        pipette.dispense(volume, location, push_out=0)
+
 def blow_out_target(protocol, pipette, labware, well_name):
     # blow-out depends on target: tubes gently high in the tube, plates as before
     lw_name = str(labware)
@@ -153,8 +160,8 @@ def cal_aspH(ware_name, transfer_v, deck_name, slot_name, amt_list):
             minH = 5 #mm
             stab = 5 #mm
         elif("1.5" in ware_name):
-            #Tube Dimensions - Eppendorf
-            h_bot = 38.8-20 #mm
+            #Eppendorf: fixed 3 mm above the bottom (2 mm was too close to the cone wall -> air)
+            return 3
             r = 8.7/2 #mm
             minH = 2
             stab = 5 #mm
@@ -486,26 +493,12 @@ def run(protocol: protocol_api.ProtocolContext):
                 else:
                     c_pipette.flow_rate.dispense=max(current_aspSpeed/2, 25) #half speed for 384 well-plate; min. of 25
 
-                # perform liquid transfer)
-                if(c_mix > 0 and c_pipette is pipette_caller['p1000']):
-                    c_pipette.transfer(current_transfer,
-                                       labwareCaller[get_LabwareCaller(c_source_deck)].wells_by_name()[c_source_slot].bottom(current_aspH),
-                                       labwareCaller[get_LabwareCaller(c_target_deck[0])].wells_by_name()[c_target_slot[0]].bottom(current_dspH),
-                                       new_tip='never',  mix_before=(3, c_mix))
-
-                elif(c_mix > 0 and c_pipette is pipette_caller['p50']):
-                    c_pipette.transfer(current_transfer,
-                                       labwareCaller[get_LabwareCaller(c_source_deck)].wells_by_name()[c_source_slot].bottom(current_aspH),
-                                       labwareCaller[get_LabwareCaller(c_target_deck[0])].wells_by_name()[c_target_slot[0]].bottom(current_dspH),
-                                       new_tip='never',  mix_before=(3, c_mix))
-                else:
-                    c_pipette.transfer(current_transfer,
-                                       labwareCaller[get_LabwareCaller(c_source_deck)].wells_by_name()[c_source_slot].bottom(current_aspH),
-                                       labwareCaller[get_LabwareCaller(c_target_deck[0])].wells_by_name()[c_target_slot[0]].bottom(current_dspH),
-                                       new_tip='never')
-
-
-
+                # perform liquid transfer
+                src_loc = labwareCaller[get_LabwareCaller(c_source_deck)].wells_by_name()[c_source_slot].bottom(current_aspH)
+                dst_loc = labwareCaller[get_LabwareCaller(c_target_deck[0])].wells_by_name()[c_target_slot[0]].bottom(current_dspH)
+                if(c_mix > 0):
+                    mix_no_air(c_pipette, 3, c_mix, src_loc)     # replaces mix_before (that one pushes air out at the end)
+                c_pipette.transfer(current_transfer, src_loc, dst_loc, new_tip='never')
 
 	        	# touch tip only if target is a deep-well plate
                 if(touch_tips == 'Yes' and "1000" not in str(c_pipette) and current_transfer < 10):
@@ -532,7 +525,7 @@ def run(protocol: protocol_api.ProtocolContext):
             src = labwareCaller[get_LabwareCaller(c_source_deck)].wells_by_name()[c_source_slot]
             total_v = sum([float(a) for a in c_amt])
             
-            # point 6 | extra volume: aspirate a bit more, return it to the source afterwards
+            # extra volume: aspirate a bit more, return it to the source afterwards
             if(c_pipette is pipette_caller['p50']):
                 excess = min(5, 50 - total_v)          # never more than the tip can hold
             else:
@@ -551,7 +544,7 @@ def run(protocol: protocol_api.ProtocolContext):
             
             # aspirate
             if(mixid == '1'):
-                c_pipette.mix(4, total_v, src.bottom(current_aspH))
+                mix_no_air(c_pipette, 4, total_v, src.bottom(current_aspH))
                 c_pipette.aspirate(asp_v, src.bottom(current_aspH))
             elif mixid == '2':
                 tube_vol = get_vol(amtList, c_source_deck, c_source_slot)   # volume BEFORE aspiration
@@ -567,7 +560,7 @@ def run(protocol: protocol_api.ProtocolContext):
                     tip_counter[1] = 0
                 mixer.pick_up_tip()
                 tip_counter[1] += 1
-                mixer.mix(5, mix_vol, src.bottom(2))      # below the surface, slow
+                mix_no_air(mixer, 5, mix_vol, src.bottom(4))   # 4 mm: away from the cone wall, still well below the surface
                 protocol.delay(seconds=1)
                 mixer.move_to(src.top(-2), speed=20)      # pull out slowly, no blow-out
                 mixer.drop_tip()
@@ -621,8 +614,7 @@ def run(protocol: protocol_api.ProtocolContext):
                     c_pipette.touch_tip(labwareCaller[get_LabwareCaller(c_target_deck[-1])].wells_by_name()[c_target_slot[-1]],
                                             radius=0.5, speed=13)
             
-            # if comment is "sample" then crosscontam is eleminated by trash blowout
-            # if comment is mastermix or something then the exess is put back since this is not a problem.
+            #what to do with the rest in the tip
             if(excess > 0):
                 if("sample" in str(comment[current_set[0]]).lower()):
                     # sample tip has been in the plate -> do not return to the sample tube
@@ -632,7 +624,7 @@ def run(protocol: protocol_api.ProtocolContext):
                 else:
                     # return the excess into the liquid of the source tube, then gentle blow-out high in the tube
                     c_pipette.flow_rate.dispense = 25
-                    c_pipette.dispense(location=src.bottom(current_aspH))
+                    c_pipette.dispense(location=src.bottom(current_aspH), push_out=0)   # no air into the tube
                     blow_out_target(protocol, c_pipette, labwareCaller[get_LabwareCaller(c_source_deck)], c_source_slot)
             else:
                 #   no excess: blow out at last target (old behaviour)
